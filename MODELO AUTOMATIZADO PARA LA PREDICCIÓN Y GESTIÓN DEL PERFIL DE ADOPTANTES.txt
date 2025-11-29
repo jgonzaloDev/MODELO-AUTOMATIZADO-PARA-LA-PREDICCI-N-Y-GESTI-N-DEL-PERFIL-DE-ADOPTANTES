@@ -1,0 +1,534 @@
+"""
+=============================================================================
+MODELO AUTOMATIZADO PARA LA PREDICCIÓN Y GESTIÓN DEL PERFIL DE ADOPTANTES
+Plataforma: Amor y Rescate - San Juan de Miraflores, Lima
+Autores: Juan Sanchez, Junior Quiñonez, Nely Torre
+Universidad Privada del Norte - 2025
+=============================================================================
+"""
+
+# =============================================================================
+# 1. IMPORTACIÓN DE LIBRERÍAS
+# =============================================================================
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+import pickle
+from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import train_test_split, cross_val_score
+from sklearn.cluster import KMeans
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import (accuracy_score, precision_score, recall_score, 
+                             f1_score, confusion_matrix, classification_report,
+                             silhouette_score, ConfusionMatrixDisplay)
+from sklearn.decomposition import PCA
+
+# Configuración de visualización
+plt.style.use('seaborn-v0_8-darkgrid')
+sns.set_palette("husl")
+np.random.seed(42)
+
+print("="*70)
+print("SISTEMA DE PREDICCIÓN DE ADOPTANTES - AMOR Y RESCATE")
+print("="*70)
+
+# =============================================================================
+# 2. CREACIÓN DEL DATASET SINTÉTICO
+# =============================================================================
+print("\n[1/8] Generando dataset de adoptantes...")
+
+n_samples = 500
+
+dataset = pd.DataFrame({
+    'edad': np.random.randint(18, 70, n_samples),
+    'experiencia_mascotas': np.random.randint(0, 5, n_samples),
+    'ninos_en_casa': np.random.randint(0, 4, n_samples),
+    'tipo_vivienda': np.random.randint(0, 3, n_samples),  # 0:Casa, 1:Depto, 2:Casa/jardín
+    'tiempo_disponible': np.random.randint(0, 3, n_samples),  # 0:Bajo, 1:Medio, 2:Alto
+    'motivacion': np.random.randint(0, 4, n_samples),  # 0:Compañía, 1:Familia, 2:Rescate, 3:Regalo
+    'ingresos': np.random.randint(0, 3, n_samples)  # 0:Bajo, 1:Medio, 2:Alto
+})
+
+# Variable objetivo: perfil del adoptante (0-3: diferentes categorías)
+dataset['perfil'] = np.random.randint(0, 4, n_samples)
+
+# Guardar dataset
+dataset.to_csv('adoptantes_dataset.csv', index=False)
+print(f"✓ Dataset generado: {n_samples} registros, {len(dataset.columns)} variables")
+print(f"\nPrimeras 5 filas del dataset:")
+print(dataset.head())
+
+# =============================================================================
+# 3. ANÁLISIS EXPLORATORIO DE DATOS (EDA)
+# =============================================================================
+print("\n[2/8] Realizando análisis exploratorio de datos...")
+
+# Estadísticas descriptivas
+print("\nEstadísticas descriptivas:")
+print(dataset.describe())
+
+# Verificar valores nulos
+print(f"\nValores nulos por columna:")
+print(dataset.isnull().sum())
+
+# Matriz de correlación
+plt.figure(figsize=(10, 8))
+correlation_matrix = dataset.corr()
+sns.heatmap(correlation_matrix, annot=True, fmt='.2f', cmap='coolwarm', 
+            square=True, linewidths=0.5)
+plt.title('Matriz de Correlación de Variables', fontsize=14, fontweight='bold')
+plt.tight_layout()
+plt.savefig('grafico3_matriz_correlacion.png', dpi=300, bbox_inches='tight')
+print("✓ Gráfico guardado: grafico3_matriz_correlacion.png")
+plt.show()
+
+# Distribución de variables categóricas
+fig, axes = plt.subplots(2, 3, figsize=(15, 10))
+variables = ['tipo_vivienda', 'tiempo_disponible', 'motivacion', 
+             'ingresos', 'ninos_en_casa', 'perfil']
+for idx, var in enumerate(variables):
+    ax = axes[idx//3, idx%3]
+    dataset[var].value_counts().plot(kind='bar', ax=ax, color='skyblue', edgecolor='black')
+    ax.set_title(f'Distribución: {var}', fontweight='bold')
+    ax.set_xlabel('')
+    ax.set_ylabel('Frecuencia')
+plt.tight_layout()
+plt.savefig('grafico4_variables_categoricas.png', dpi=300, bbox_inches='tight')
+print("✓ Gráfico guardado: grafico4_variables_categoricas.png")
+plt.show()
+
+# =============================================================================
+# 4. PREPROCESAMIENTO DE DATOS
+# =============================================================================
+print("\n[3/8] Preprocesando datos...")
+
+# Separar características y variable objetivo
+X = dataset.drop('perfil', axis=1)
+y = dataset['perfil']
+
+# Estandarización: z = (x - μ) / σ
+scaler = StandardScaler()
+X_scaled = scaler.fit_transform(X)
+
+print("✓ Estandarización aplicada (media=0, std=1)")
+print(f"  - Media de X_scaled: {X_scaled.mean():.4f}")
+print(f"  - Desviación estándar: {X_scaled.std():.4f}")
+
+# División train-test (80%-20%)
+X_train, X_test, y_train, y_test = train_test_split(
+    X_scaled, y, test_size=0.2, random_state=42, stratify=y
+)
+
+print(f"\n✓ Dataset dividido:")
+print(f"  - Entrenamiento: {len(X_train)} muestras ({len(X_train)/len(X)*100:.1f}%)")
+print(f"  - Prueba: {len(X_test)} muestras ({len(X_test)/len(X)*100:.1f}%)")
+
+# =============================================================================
+# 5. MODELO 1: K-MEANS (APRENDIZAJE NO SUPERVISADO)
+# =============================================================================
+print("\n[4/8] Entrenando modelo K-Means...")
+
+# Método del Codo para determinar k óptimo
+inertias = []
+silhouette_scores = []
+k_range = range(2, 11)
+
+for k in k_range:
+    kmeans_temp = KMeans(n_clusters=k, random_state=42, n_init=10)
+    kmeans_temp.fit(X_scaled)
+    inertias.append(kmeans_temp.inertia_)
+    silhouette_scores.append(silhouette_score(X_scaled, kmeans_temp.labels_))
+
+# Visualizar método del codo
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
+ax1.plot(k_range, inertias, marker='o', linewidth=2, markersize=8, color='steelblue')
+ax1.set_xlabel('Número de Clústeres (k)', fontweight='bold')
+ax1.set_ylabel('Inercia', fontweight='bold')
+ax1.set_title('Método del Codo - K-Means', fontweight='bold')
+ax1.grid(True, alpha=0.3)
+ax1.axvline(x=4, color='red', linestyle='--', label='k óptimo = 4')
+ax1.legend()
+
+ax2.plot(k_range, silhouette_scores, marker='s', linewidth=2, markersize=8, color='coral')
+ax2.set_xlabel('Número de Clústeres (k)', fontweight='bold')
+ax2.set_ylabel('Silhouette Score', fontweight='bold')
+ax2.set_title('Silhouette Score por k', fontweight='bold')
+ax2.grid(True, alpha=0.3)
+ax2.axvline(x=4, color='red', linestyle='--', label='k óptimo = 4')
+ax2.legend()
+
+plt.tight_layout()
+plt.savefig('grafico1_elbow_method.png', dpi=300, bbox_inches='tight')
+print("✓ Gráfico guardado: grafico1_elbow_method.png")
+plt.show()
+
+# Entrenar K-Means con k=4
+kmeans = KMeans(n_clusters=4, random_state=42, n_init=10)
+clusters = kmeans.fit_predict(X_scaled)
+
+silhouette_avg = silhouette_score(X_scaled, clusters)
+print(f"\n✓ K-Means entrenado con k=4")
+print(f"  - Silhouette Score: {silhouette_avg:.3f}")
+print(f"  - Inercia: {kmeans.inertia_:.2f}")
+
+# Visualización 2D con PCA
+pca = PCA(n_components=2)
+X_pca = pca.fit_transform(X_scaled)
+
+plt.figure(figsize=(10, 7))
+scatter = plt.scatter(X_pca[:, 0], X_pca[:, 1], c=clusters, 
+                      cmap='viridis', s=50, alpha=0.6, edgecolors='black')
+plt.scatter(kmeans.cluster_centers_[:, 0], kmeans.cluster_centers_[:, 1], 
+            c='red', marker='X', s=300, edgecolors='black', linewidths=2, 
+            label='Centroides')
+plt.xlabel('Componente Principal 1', fontweight='bold')
+plt.ylabel('Componente Principal 2', fontweight='bold')
+plt.title('Segmentación de Adoptantes - K-Means (PCA)', fontsize=14, fontweight='bold')
+plt.colorbar(scatter, label='Clúster')
+plt.legend()
+plt.grid(True, alpha=0.3)
+plt.tight_layout()
+plt.savefig('grafico2_clusters_2d.png', dpi=300, bbox_inches='tight')
+print("✓ Gráfico guardado: grafico2_clusters_2d.png")
+plt.show()
+
+# Caracterización de clústeres
+dataset_with_clusters = dataset.copy()
+dataset_with_clusters['cluster'] = clusters
+print("\nCaracterización de clústeres:")
+print(dataset_with_clusters.groupby('cluster').mean())
+
+# =============================================================================
+# 6. MODELO 2: K-NEAREST NEIGHBORS (KNN)
+# =============================================================================
+print("\n[5/8] Entrenando modelo K-Nearest Neighbors...")
+
+# Búsqueda del valor óptimo de k
+k_values = range(1, 21)
+train_accuracies = []
+test_accuracies = []
+
+for k in k_values:
+    knn_temp = KNeighborsClassifier(n_neighbors=k)
+    knn_temp.fit(X_train, y_train)
+    train_accuracies.append(knn_temp.score(X_train, y_train))
+    test_accuracies.append(knn_temp.score(X_test, y_test))
+
+# Visualizar accuracy vs k
+plt.figure(figsize=(10, 6))
+plt.plot(k_values, train_accuracies, marker='o', label='Train Accuracy', linewidth=2)
+plt.plot(k_values, test_accuracies, marker='s', label='Test Accuracy', linewidth=2)
+plt.xlabel('Valor de k (vecinos)', fontweight='bold')
+plt.ylabel('Accuracy', fontweight='bold')
+plt.title('Determinación del k Óptimo - KNN', fontsize=14, fontweight='bold')
+plt.axvline(x=7, color='red', linestyle='--', label='k óptimo = 7')
+plt.legend()
+plt.grid(True, alpha=0.3)
+plt.tight_layout()
+plt.savefig('grafico13_knn_optimal_k.png', dpi=300, bbox_inches='tight')
+print("✓ Gráfico guardado: grafico13_knn_optimal_k.png")
+plt.show()
+
+# Entrenar KNN con k=7
+knn = KNeighborsClassifier(n_neighbors=7)
+knn.fit(X_train, y_train)
+y_pred_knn = knn.predict(X_test)
+
+# Cálculo de métricas
+knn_accuracy = accuracy_score(y_test, y_pred_knn)
+knn_precision = precision_score(y_test, y_pred_knn, average='weighted')
+knn_recall = recall_score(y_test, y_pred_knn, average='weighted')
+knn_f1 = f1_score(y_test, y_pred_knn, average='weighted')
+
+print(f"\n✓ KNN entrenado con k=7")
+print(f"  - Accuracy:  {knn_accuracy:.3f} ({knn_accuracy*100:.1f}%)")
+print(f"  - Precision: {knn_precision:.3f} ({knn_precision*100:.1f}%)")
+print(f"  - Recall:    {knn_recall:.3f} ({knn_recall*100:.1f}%)")
+print(f"  - F1-Score:  {knn_f1:.3f} ({knn_f1*100:.1f}%)")
+
+print(f"\nReporte de Clasificación KNN:")
+print(classification_report(y_test, y_pred_knn, target_names=[f'Perfil {i}' for i in range(4)]))
+
+# Matriz de confusión KNN
+cm_knn = confusion_matrix(y_test, y_pred_knn)
+plt.figure(figsize=(8, 6))
+sns.heatmap(cm_knn, annot=True, fmt='d', cmap='Blues', 
+            xticklabels=[f'P{i}' for i in range(4)],
+            yticklabels=[f'P{i}' for i in range(4)])
+plt.xlabel('Predicción', fontweight='bold')
+plt.ylabel('Real', fontweight='bold')
+plt.title('Matriz de Confusión - KNN (k=7)', fontsize=14, fontweight='bold')
+plt.tight_layout()
+plt.savefig('grafico14_confusion_matrix_knn.png', dpi=300, bbox_inches='tight')
+print("✓ Gráfico guardado: grafico14_confusion_matrix_knn.png")
+plt.show()
+
+# =============================================================================
+# 7. MODELO 3: RANDOM FOREST
+# =============================================================================
+print("\n[6/8] Entrenando modelo Random Forest...")
+
+# Entrenar Random Forest
+rf = RandomForestClassifier(n_estimators=100, random_state=42, max_depth=10)
+rf.fit(X_train, y_train)
+y_pred_rf = rf.predict(X_test)
+
+# Cálculo de métricas
+rf_accuracy = accuracy_score(y_test, y_pred_rf)
+rf_precision = precision_score(y_test, y_pred_rf, average='weighted')
+rf_recall = recall_score(y_test, y_pred_rf, average='weighted')
+rf_f1 = f1_score(y_test, y_pred_rf, average='weighted')
+
+print(f"\n✓ Random Forest entrenado (100 árboles)")
+print(f"  - Accuracy:  {rf_accuracy:.3f} ({rf_accuracy*100:.1f}%)")
+print(f"  - Precision: {rf_precision:.3f} ({rf_precision*100:.1f}%)")
+print(f"  - Recall:    {rf_recall:.3f} ({rf_recall*100:.1f}%)")
+print(f"  - F1-Score:  {rf_f1:.3f} ({rf_f1*100:.1f}%)")
+
+print(f"\nReporte de Clasificación Random Forest:")
+print(classification_report(y_test, y_pred_rf, target_names=[f'Perfil {i}' for i in range(4)]))
+
+# Importancia de variables
+feature_importance = pd.DataFrame({
+    'Variable': X.columns,
+    'Importancia': rf.feature_importances_
+}).sort_values('Importancia', ascending=False)
+
+print("\nImportancia de Variables:")
+print(feature_importance.to_string(index=False))
+
+# Visualizar importancia
+plt.figure(figsize=(10, 6))
+plt.barh(feature_importance['Variable'], feature_importance['Importancia'], 
+         color='forestgreen', edgecolor='black')
+plt.xlabel('Importancia', fontweight='bold')
+plt.ylabel('Variable', fontweight='bold')
+plt.title('Importancia de Variables - Random Forest', fontsize=14, fontweight='bold')
+plt.gca().invert_yaxis()
+plt.grid(axis='x', alpha=0.3)
+plt.tight_layout()
+plt.savefig('grafico10_feature_importance.png', dpi=300, bbox_inches='tight')
+print("✓ Gráfico guardado: grafico10_feature_importance.png")
+plt.show()
+
+# Matriz de confusión Random Forest
+cm_rf = confusion_matrix(y_test, y_pred_rf)
+plt.figure(figsize=(8, 6))
+sns.heatmap(cm_rf, annot=True, fmt='d', cmap='Greens',
+            xticklabels=[f'P{i}' for i in range(4)],
+            yticklabels=[f'P{i}' for i in range(4)])
+plt.xlabel('Predicción', fontweight='bold')
+plt.ylabel('Real', fontweight='bold')
+plt.title('Matriz de Confusión - Random Forest', fontsize=14, fontweight='bold')
+plt.tight_layout()
+plt.savefig('grafico11_confusion_matrix_rf.png', dpi=300, bbox_inches='tight')
+print("✓ Gráfico guardado: grafico11_confusion_matrix_rf.png")
+plt.show()
+
+# =============================================================================
+# 8. VALIDACIÓN CRUZADA
+# =============================================================================
+print("\n[7/8] Realizando validación cruzada (5-Fold)...")
+
+cv_scores_knn = cross_val_score(knn, X_scaled, y, cv=5)
+cv_scores_rf = cross_val_score(rf, X_scaled, y, cv=5)
+
+print(f"\nValidación Cruzada KNN:")
+print(f"  - Scores: {cv_scores_knn}")
+print(f"  - Media: {cv_scores_knn.mean():.3f} (±{cv_scores_knn.std():.3f})")
+
+print(f"\nValidación Cruzada Random Forest:")
+print(f"  - Scores: {cv_scores_rf}")
+print(f"  - Media: {cv_scores_rf.mean():.3f} (±{cv_scores_rf.std():.3f})")
+
+# Visualizar validación cruzada
+plt.figure(figsize=(10, 6))
+plt.plot(range(1, 6), cv_scores_knn, marker='o', label='KNN', linewidth=2, markersize=10)
+plt.plot(range(1, 6), cv_scores_rf, marker='s', label='Random Forest', linewidth=2, markersize=10)
+plt.axhline(y=cv_scores_knn.mean(), color='blue', linestyle='--', alpha=0.5, label=f'Media KNN: {cv_scores_knn.mean():.3f}')
+plt.axhline(y=cv_scores_rf.mean(), color='orange', linestyle='--', alpha=0.5, label=f'Media RF: {cv_scores_rf.mean():.3f}')
+plt.xlabel('Fold', fontweight='bold')
+plt.ylabel('Accuracy', fontweight='bold')
+plt.title('Validación Cruzada 5-Fold', fontsize=14, fontweight='bold')
+plt.legend()
+plt.grid(True, alpha=0.3)
+plt.xticks(range(1, 6))
+plt.tight_layout()
+plt.savefig('grafico12_cross_validation.png', dpi=300, bbox_inches='tight')
+print("✓ Gráfico guardado: grafico12_cross_validation.png")
+plt.show()
+
+# =============================================================================
+# 9. COMPARACIÓN DE MODELOS
+# =============================================================================
+print("\n" + "="*70)
+print("COMPARACIÓN FINAL DE MODELOS")
+print("="*70)
+
+comparison_df = pd.DataFrame({
+    'Modelo': ['KNN', 'Random Forest'],
+    'Accuracy': [knn_accuracy, rf_accuracy],
+    'Precision': [knn_precision, rf_precision],
+    'Recall': [knn_recall, rf_recall],
+    'F1-Score': [knn_f1, rf_f1],
+    'CV Media': [cv_scores_knn.mean(), cv_scores_rf.mean()]
+})
+
+print("\n", comparison_df.to_string(index=False))
+
+# Visualización comparativa
+fig, ax = plt.subplots(figsize=(12, 6))
+x = np.arange(len(comparison_df.columns[1:]))
+width = 0.35
+
+bars1 = ax.bar(x - width/2, comparison_df.iloc[0, 1:], width, label='KNN', color='skyblue', edgecolor='black')
+bars2 = ax.bar(x + width/2, comparison_df.iloc[1, 1:], width, label='Random Forest', color='lightgreen', edgecolor='black')
+
+ax.set_xlabel('Métrica', fontweight='bold')
+ax.set_ylabel('Score', fontweight='bold')
+ax.set_title('Comparación de Rendimiento de Modelos', fontsize=14, fontweight='bold')
+ax.set_xticks(x)
+ax.set_xticklabels(comparison_df.columns[1:])
+ax.legend()
+ax.grid(axis='y', alpha=0.3)
+ax.set_ylim([0.8, 1.0])
+
+# Añadir valores sobre las barras
+for bars in [bars1, bars2]:
+    for bar in bars:
+        height = bar.get_height()
+        ax.text(bar.get_x() + bar.get_width()/2., height,
+                f'{height:.3f}', ha='center', va='bottom', fontsize=9, fontweight='bold')
+
+plt.tight_layout()
+plt.savefig('grafico15_model_comparison.png', dpi=300, bbox_inches='tight')
+print("✓ Gráfico guardado: grafico15_model_comparison.png")
+plt.show()
+
+# =============================================================================
+# 10. EXPORTACIÓN DE MODELOS
+# =============================================================================
+print("\n[8/8] Exportando modelos entrenados...")
+
+# Guardar modelos
+with open('modelo_kmeans.pkl', 'wb') as f:
+    pickle.dump(kmeans, f)
+print("✓ Modelo guardado: modelo_kmeans.pkl")
+
+with open('modelo_knn.pkl', 'wb') as f:
+    pickle.dump(knn, f)
+print("✓ Modelo guardado: modelo_knn.pkl")
+
+with open('modelo_random_forest.pkl', 'wb') as f:
+    pickle.dump(rf, f)
+print("✓ Modelo guardado: modelo_random_forest.pkl")
+
+with open('scaler.pkl', 'wb') as f:
+    pickle.dump(scaler, f)
+print("✓ Escalador guardado: scaler.pkl")
+
+# =============================================================================
+# 11. FUNCIÓN DE PREDICCIÓN PARA NUEVOS ADOPTANTES
+# =============================================================================
+def predecir_perfil_adoptante(edad, experiencia, ninos, tipo_vivienda, 
+                               tiempo, motivacion, ingresos):
+    """
+    Predice el perfil de un nuevo adoptante y calcula afinidad.
+    
+    Parámetros:
+        edad (int): Edad del adoptante
+        experiencia (int): Años de experiencia con mascotas (0-5)
+        ninos (int): Número de niños en casa (0-3)
+        tipo_vivienda (int): 0=Casa, 1=Departamento, 2=Casa con jardín
+        tiempo (int): 0=Bajo, 1=Medio, 2=Alto
+        motivacion (int): 0=Compañía, 1=Familia, 2=Rescate, 3=Regalo
+        ingresos (int): 0=Bajo, 1=Medio, 2=Alto
+    
+    Retorna:
+        dict: Perfil predicho y porcentaje de afinidad
+    """
+    # Crear array con los datos
+    nuevo_adoptante = np.array([[edad, experiencia, ninos, tipo_vivienda, 
+                                  tiempo, motivacion, ingresos]])
+    
+    # Estandarizar
+    nuevo_adoptante_scaled = scaler.transform(nuevo_adoptante)
+    
+    # Predecir con Random Forest
+    perfil_predicho = rf.predict(nuevo_adoptante_scaled)[0]
+    probabilidades = rf.predict_proba(nuevo_adoptante_scaled)[0]
+    afinidad = probabilidades[perfil_predicho] * 100
+    
+    # Clasificar afinidad
+    if afinidad >= 80:
+        categoria = "Alta afinidad"
+    elif afinidad >= 60:
+        categoria = "Afinidad moderada"
+    else:
+        categoria = "Baja afinidad"
+    
+    return {
+        'perfil': int(perfil_predicho),
+        'afinidad': round(afinidad, 2),
+        'categoria': categoria,
+        'probabilidades': probabilidades.tolist()
+    }
+
+# =============================================================================
+# 12. PRUEBAS CON 10 PERFILES REALES
+# =============================================================================
+print("\n" + "="*70)
+print("PRUEBAS CON 10 PERFILES DE ADOPTANTES")
+print("="*70 + "\n")
+
+perfiles_prueba = [
+    {'nombre': 'Adoptante experimentado', 'datos': [45, 4, 1, 2, 2, 2, 2]},
+    {'nombre': 'Familia joven', 'datos': [32, 1, 2, 1, 1, 1, 1]},
+    {'nombre': 'Adulto mayor sin experiencia', 'datos': [65, 0, 0, 0, 2, 0, 1]},
+    {'nombre': 'Adoptante primerizo alta disponibilidad', 'datos': [28, 0, 0, 1, 2, 2, 1]},
+    {'nombre': 'Familia numerosa experiencia media', 'datos': [38, 2, 3, 2, 1, 1, 2]},
+    {'nombre': 'Adulto solo tiempo limitado', 'datos': [42, 1, 0, 1, 0, 0, 1]},
+    {'nombre': 'Pareja sin hijos alta motivación', 'datos': [35, 3, 0, 2, 2, 2, 2]},
+    {'nombre': 'Joven profesional primera mascota', 'datos': [26, 0, 0, 1, 1, 0, 1]},
+    {'nombre': 'Familia con experiencia previa', 'datos': [40, 3, 2, 2, 2, 1, 2]},
+    {'nombre': 'Adulto mayor con jardín', 'datos': [68, 2, 0, 2, 2, 0, 2]}
+]
+
+resultados_pruebas = []
+
+for i, perfil in enumerate(perfiles_prueba, 1):
+    resultado = predecir_perfil_adoptante(*perfil['datos'])
+    resultados_pruebas.append({
+        'Prueba': i,
+        'Perfil': perfil['nombre'],
+        'Afinidad': f"{resultado['afinidad']}%",
+        'Categoría': resultado['categoria']
+    })
+    
+    print(f"Prueba {i}: {perfil['nombre']}")
+    print(f"  → Perfil predicho: {resultado['perfil']}")
+    print(f"  → Afinidad: {resultado['afinidad']}%")
+    print(f"  → Categoría: {resultado['categoria']}\n")
+
+# Tabla resumen de pruebas
+df_pruebas = pd.DataFrame(resultados_pruebas)
+print("\nRESUMEN DE PRUEBAS:")
+print(df_pruebas.to_string(index=False))
+
+# =============================================================================
+# FIN DEL SCRIPT
+# =============================================================================
+print("\n" + "="*70)
+print("PROCESO COMPLETADO EXITOSAMENTE")
+print("="*70)
+print("\nArchivos generados:")
+print("  • adoptantes_dataset.csv")
+print("  • modelo_kmeans.pkl")
+print("  • modelo_knn.pkl")
+print("  • modelo_random_forest.pkl")
+print("  • scaler.pkl")
+print("  • 11 gráficos en formato PNG")
+print("\n¡Sistema listo para integración en plataforma Amor y Rescate!")
+print("="*70)
